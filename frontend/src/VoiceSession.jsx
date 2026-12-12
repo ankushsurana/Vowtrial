@@ -1,0 +1,16 @@
+import React,{useEffect,useState} from 'react';
+import {LiveKitRoom,RoomAudioRenderer,useRoomContext,useVoiceAssistant,useLocalParticipant} from '@livekit/components-react';
+import {RoomEvent} from 'livekit-client';
+function Controls({onText,onPending,onStop,onFinished,onError}){
+ const room=useRoomContext(),{state}=useVoiceAssistant(),{localParticipant,isMicrophoneEnabled}=useLocalParticipant();
+ const [lines,setLines]=useState([]),[interim,setInterim]=useState(''),[error,setError]=useState(''),[connection,setConnection]=useState(room.state);
+ useEffect(()=>{
+  const data=(payload,participant,kind,topic)=>{if(topic!=='vowtrail.action')return;try{const m=JSON.parse(new TextDecoder().decode(payload));if(m.type==='pending_action')onPending(m.action);if(m.type==='session_finished'){onFinished();return;}if(m.type==='voice_error'){setError(m.message);onError?.(m.message);}}catch{}};
+  const transcript=(segments,participant)=>{for(const s of segments){const role=participant?.identity===room.localParticipant.identity?'You':'Vowtrail';if(s.final){setLines(old=>[...old.filter(x=>x.id!==s.id),{id:s.id,role,text:s.text}].slice(-40));setInterim('');if(role==='You')onText(s.text);}else setInterim(`${role}: ${s.text}`);}};
+  room.on(RoomEvent.DataReceived,data);room.on(RoomEvent.TranscriptionReceived,transcript);room.on(RoomEvent.ConnectionStateChanged,setConnection);
+  const timer=setTimeout(()=>{if(![...room.remoteParticipants.values()].some(p=>p.isAgent))setError('The agent has not joined. End this session and retry; check that the agent service is running.');},25000);
+  return()=>{clearTimeout(timer);room.off(RoomEvent.DataReceived,data);room.off(RoomEvent.TranscriptionReceived,transcript);room.off(RoomEvent.ConnectionStateChanged,setConnection);};
+ },[room,onText,onPending,onFinished]);
+ return <><div className="voice-state" role="status">{connection} · {state==='disconnected'?'Waiting for agent':state}</div><details className="voice-transcript-details"><summary>Conversation transcript</summary><div className="voice-transcripts" aria-live="polite">{lines.map(x=><p key={x.id}><b>{x.role}</b> · {x.text}</p>)}<p>{interim||(!lines.length?'Your conversation will appear here.':'')}</p></div></details>{error&&<p className="error-text">{error}</p>}<div className="voice-controls"><button onClick={()=>localParticipant.setMicrophoneEnabled(!isMicrophoneEnabled).catch(()=>setError('Microphone access failed. Check your browser permissions.'))}>{isMicrophoneEnabled?'Mute microphone':'Unmute microphone'}</button><button onClick={onStop}>End session</button></div><small>Microphone is active only during this session. Conversation text is saved in Communication.</small></>;
+}
+export default function VoiceSession(props){const [error,setError]=useState('');return <><LiveKitRoom serverUrl={props.credentials.server_url} token={props.credentials.token} connect audio video={false} onDisconnected={props.onStop} onError={e=>{setError(e.message);props.onError?.(e.message);}} onMediaDeviceFailure={()=>{setError('Microphone unavailable. Allow microphone access or use text entry.');props.onError?.('Microphone unavailable. Allow microphone access, then retry.');}}><RoomAudioRenderer/><Controls {...props}/></LiveKitRoom>{error&&<p className="error-text" role="alert">{error}</p>}</>;}

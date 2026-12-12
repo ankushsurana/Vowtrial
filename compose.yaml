@@ -1,0 +1,52 @@
+name: vowtrail
+x-backend: &backend
+  build: .
+  image: vowtrail:local
+  restart: unless-stopped
+  env_file: .env
+  environment:
+    VOWTRAIL_ENV: production
+    VOWTRAIL_DB_PATH: /data/vowtrail.db
+    VOWTRAIL_COOKIE_SECURE: "true"
+  volumes:
+    - records:/data
+  init: true
+services:
+  api:
+    <<: *backend
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  agent:
+    <<: *backend
+    command: ["python", "agent.py", "start"]
+    depends_on:
+      api:
+        condition: service_healthy
+  reminders:
+    <<: *backend
+    command: ["python", "worker.py"]
+    depends_on:
+      api:
+        condition: service_healthy
+  https:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      VOWTRAIL_DOMAIN: ${VOWTRAIL_DOMAIN:?Set VOWTRAIL_DOMAIN to your server hostname}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+volumes:
+  records:
+  certificates:
+  caddy_config:

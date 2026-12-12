@@ -1,0 +1,15 @@
+.git
+.env
+.env.*
+!.env.example
+**/.venv
+**/node_modules
+**/dist
+**/__pycache__
+**/*.pyc
+**/*.db*
+**/*.log
+**/*.pem
+**/*.key
+**/*credentials*.json
+**/*client_secret*.json
