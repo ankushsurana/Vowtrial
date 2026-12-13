@@ -8,7 +8,7 @@ class VoiceMemoryTests(unittest.TestCase):
     def test_status_is_read_only(self):
         for text in ['What are my pending tasks?', 'What remains in my plan?', 'Show my draft', 'Tell me my schedule', 'How do I create a goal?', 'Tell me my remaining commitments', 'Show goals for Anita', 'What did I save yesterday?', "Don't save anything, list my tasks", 'Give me information about outstanding drafts']:
             self.assertTrue(is_information_request(text), text)
-        for text in ['Create a goal to learn Python', 'Add a task and show it to me', 'I promised Anita I would call']:
+        for text in ['Create a goal to learn Python', 'Add a task and show it to me', 'I promised Anita I would call', 'Prepare a new context reminder. Show a review card; do not save anything.']:
             self.assertFalse(is_information_request(text), text)
 
     def test_preference_updates_and_owner_isolation(self):

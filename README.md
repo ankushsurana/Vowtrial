@@ -1,6 +1,6 @@
 # Vowtrail
 
-A single-user voice assistant for commitments, goals, playbooks, people, projects, conversation recall and Google Calendar.
+A voice assistant with private user accounts for commitments, goals, playbooks, people, projects, conversation recall and Google Calendar.
 
 ## Features
 
@@ -15,7 +15,7 @@ Wake-word activation is removed. Gmail sends, Calendar invitations, recurring-ev
 
 ## Local setup
 
-Use Python 3.12 and Node 22. Copy `.env.example` to `.env`, choose a private passcode and random session secret, and configure your own LiveKit credentials. Never commit `.env` or your database.
+Use Python 3.12 and Node 22. Copy `.env.example` to `.env`, choose a private bootstrap password and random session secret, and configure your own LiveKit credentials. Never commit `.env` or your database.
 
 ```powershell
 python -m venv backend/.venv
@@ -35,6 +35,10 @@ In three separate terminals, from `backend`:
 
 Open http://localhost:5175. [Google Calendar setup](GOOGLE_CALENDAR_SETUP.md) explains OAuth configuration and consent. Audio and selected context are sent to your configured LiveKit/Gemini service during voice use. Provider usage may incur charges.
 
+## Start everything on Windows
+
+After the initial installation, double-click `Start-Vowtrail.cmd` or run `.\Start-Vowtrail.cmd` from the project root. It starts the API, voice agent, reminders and frontend in the background, checks HTTP readiness and opens the app. Matching services from this workspace are reused; conflicting ports are reported instead of starting duplicates. Logs stay in `backend/` and `frontend/`. Use `-NoBrowser` to skip opening the browser or `-CheckOnly` to check prerequisites without launching anything. This is the local development launcher; use Docker Compose for production.
+
 ## Tests
 
 From `backend`, run `.venv/Scripts/python.exe -m unittest discover -s tests -v`. From `frontend`, run `npm run build`. GitHub Actions also checks the Linux container build.
@@ -43,6 +47,10 @@ The `backend/tests/live_*.py` scripts use real provider quota and may create tem
 
 ## Deployment
 
-See [DEPLOYMENT.md](DEPLOYMENT.md). The deployment package serves the UI and API at one HTTPS origin, runs the voice and reminder workers separately, and shares a persistent SQLite volume. It remains a **single-user application**: anyone given the passcode can access that user's records and connected Calendar. Do not distribute the passcode or market this build as a multi-user service.
+See [DEPLOYMENT.md](DEPLOYMENT.md). The deployment package serves the UI and API at one HTTPS origin, runs the voice and reminder workers separately, and shares a persistent SQLite volume. Each account signs in with an email username and password. Signup accepts name, email username and password (12+ characters). Passwords use salted PBKDF2-SHA256 with 600,000 iterations. Sessions are stored server-side, expire after 12 hours, and are revoked on logout. All data and voice tools enforce owner scope; even the admin account cannot read another user's records through these APIs.
+
+On the first migration, `test123@gmail.com` keeps the existing `local-demo-user` records, preferences and Google Calendar connection. Its initial password comes from the existing `VOWTRAIL_DEMO_PASSCODE` environment variable; it is hashed once and is not reset on subsequent starts. Never publish that value. New accounts receive the `user` role and must connect their own Google Calendar. The migrated owner has the `admin` role; no cross-user data browser or role-management endpoints are exposed.
+
+Email usernames are not email-verified. Password reset, account recovery and email delivery are not included in this build. Account switching unmounts the previous workspace and clears its local UI state.
 
 The free hosting of a website does not make model inference or realtime media unlimited and free. Hosting needs persistent storage, enough memory for the agent, and an account you control. Ephemeral free hosts will lose SQLite records. Back up the database and encryption key securely; never commit backups to GitHub.

@@ -20,11 +20,12 @@ BASE = 'https://www.googleapis.com/calendar/v3/'
 class EventDraft(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     start: datetime
-    end: datetime
+    end: datetime | None = None
     timezone: str = 'Asia/Kolkata'
     location: str = Field(default='', max_length=300)
     @model_validator(mode='after')
     def valid(self):
+        if self.end is None: self.end = self.start + timedelta(minutes=30)
         validate_range(self.start, self.end)
         try: ZoneInfo(self.timezone)
         except Exception: raise ValueError('Use an IANA timezone such as Asia/Kolkata')

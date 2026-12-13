@@ -26,7 +26,7 @@ Render's free web instances lose local files on restart and sleep when idle; the
 
 The local database is not uploaded automatically. The first deployment starts empty. Migrate personal records only through a deliberate encrypted backup/restore process with services stopped. Keep the encryption key with the backup, outside GitHub. Never run `docker compose down -v` on a deployment whose data you want to keep.
 
-Use one API replica with the included database-backed sign-in throttle. Multi-user or scaled deployments require a separate identity and database design. Configure provider spending limits and stop usage when free quotas are exhausted.
+Use one API replica with the included database-backed sign-in throttle. Accounts are isolated by ownership; scaling SQLite across multiple hosts is not supported. Email verification and password recovery are not implemented. Configure provider spending limits and stop usage when free quotas are exhausted.
 
 ## Verification status
 

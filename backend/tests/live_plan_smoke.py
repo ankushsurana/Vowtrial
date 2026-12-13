@@ -25,7 +25,7 @@ async def main():
  def subscribed(track,publication,participant):
   if track.kind==rtc.TrackKind.KIND_AUDIO: tasks.append(asyncio.create_task(consume(track)))
  async with httpx.AsyncClient(base_url='http://127.0.0.1:8000',timeout=30) as client:
-  response=await client.post('/api/v1/auth/login',json={'passcode':os.environ['VOWTRAIL_DEMO_PASSCODE']});response.raise_for_status()
+  response=await client.post('/api/v1/auth/login',json={'username':os.getenv('VOWTRAIL_TEST_EMAIL','test123@gmail.com'),'password':os.getenv('VOWTRAIL_TEST_PASSWORD') or os.environ['VOWTRAIL_DEMO_PASSCODE']});response.raise_for_status()
   response=await client.post('/api/v1/voice/sessions');response.raise_for_status();creds=response.json()
   try:
    await room.connect(creds['server_url'],creds['token'])

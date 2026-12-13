@@ -7,12 +7,15 @@ import './theme.css';
 import Calendar from './Calendar.jsx';
 const API = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8000' : '');
 const VoiceSession = lazy(() => import('./VoiceSession.jsx'));
+let activeAccountId=null;
 async function request(path, options = {}) {
+  const requestAccount=activeAccountId;
   const readOnly=!options.method||options.method==='GET';
   for(let attempt=0;attempt<(readOnly?2:1);attempt++){
     const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),path.includes('/calendar/')?45000:path.includes('/voice/sessions')?15000:5000);
     try{
-      const response=await fetch(`${API}${path}`,{credentials:'include',...options,headers:{'Content-Type':'application/json',...(options.headers||{})},signal:controller.signal});
+      const response=await fetch(`${API}${path}`,{credentials:'include',...options,headers:{'Content-Type':'application/json',...(requestAccount&&!path.startsWith('/api/v1/auth/')?{'X-Vowtrail-Account':requestAccount}:{}),...(options.headers||{})},signal:controller.signal});
+      if(response.status===401&&!path.endsWith('/auth/login')&&requestAccount===activeAccountId)window.dispatchEvent(new Event('auth-expired'));
       if(!response.ok){const data=await response.json().catch(()=>({}));const error=new Error(typeof data.detail==='string'?data.detail:'Request rejected. Check the entered details.');error.http=true;throw error;}
       return response.status===204?null:response.json();
     }catch(e){
@@ -39,19 +42,35 @@ function VoiceCard({ onClose, onDraft, onPending, onFinished }) {
 }
 
 function Login({ onLogin }) {
-  const [passcode, setPasscode] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
-  const submit = async e => { e.preventDefault(); setBusy(true); setError(''); try { await request('/api/v1/auth/login', { method: 'POST', body: JSON.stringify({ passcode }) }); onLogin(); } catch (e) { setError(e.message); } finally { setBusy(false); } };
-  return <main className="login-screen"><div className="login-card"><div className="brand-mark"><Heart size={16}/></div><p className="eyebrow center">A LITTLE MORE PRESENT</p><h1>Your life,<br/>in good hands.</h1><p className="muted center">Sign in to your private Vowtrail space.</p><form onSubmit={submit}><label className="field-label" htmlFor="passcode">Private passcode</label><input id="passcode" type="password" autoComplete="current-password" value={passcode} onChange={e => setPasscode(e.target.value)} required placeholder="Enter your passcode"/><button className="primary-button wide" disabled={busy}>{busy ? 'Opening your space…' : 'Enter Vowtrail'} <ArrowUpRight size={16}/></button></form>{error && <p className="error-text">{error}</p>}<small className="secure-note"><LockKeyhole size={13}/> Private to you. Your memories stay yours.</small></div></main>;
+  const [signup,setSignup]=useState(false),[name,setName]=useState(''),[username,setUsername]=useState(''),[password,setPassword]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const submit=async e=>{e.preventDefault();setBusy(true);setError('');try{const profile=await request('/api/v1/auth/'+(signup?'signup':'login'),{method:'POST',body:JSON.stringify({username,password,...(signup?{name}:{})})});setPassword('');onLogin(profile);}catch(e){setError(e.message);}finally{setBusy(false);}};
+  return <main className="login-screen"><div className="login-card"><div className="brand-mark"><Heart size={16}/></div><p className="eyebrow center">YOUR OWN SPACE</p><h1>{signup?'Create your account':'Welcome back'}</h1><p className="muted center">Your memories, plans and Calendar stay private to your account.</p><form onSubmit={submit}>
+    {signup&&<><label className="field-label" htmlFor="signup-name">Name</label><input id="signup-name" autoComplete="name" required maxLength={120} value={name} onChange={e=>setName(e.target.value)}/></>}
+    <label className="field-label" htmlFor="username">Username (email address)</label><input id="username" type="email" autoComplete="username" required maxLength={254} value={username} onChange={e=>setUsername(e.target.value)} placeholder="you@example.com"/>
+    <label className="field-label" htmlFor="password">Password</label><input id="password" type="password" autoComplete={signup?'new-password':'current-password'} required minLength={signup?12:1} maxLength={256} value={password} onChange={e=>setPassword(e.target.value)} placeholder={signup?'At least 12 characters':'Your password'}/>
+    <button className="primary-button wide" disabled={busy}>{busy?'Please wait…':signup?'Create account':'Sign in'} <ArrowUpRight size={16}/></button></form>
+    {error&&<p className="error-text" role="alert">{error}</p>}<button className="text-button" disabled={busy} onClick={()=>{setSignup(!signup);setPassword('');setError('');}}>{signup?'Already have an account? Sign in':'New to Vowtrail? Create an account'}</button>
+    <small className="secure-note"><LockKeyhole size={13}/> Each account connects its own Google Calendar.</small></div></main>;
 }
 
-export default function App() {
+export default function App(){
+  const [account,setAccount]=useState(undefined);
+  const signedIn=profile=>{activeAccountId=profile.id;setAccount(profile);};
+  const signedOut=()=>{activeAccountId=null;setAccount(null);};
+  useEffect(()=>{request('/api/v1/auth/me').then(signedIn).catch(signedOut);window.addEventListener('auth-expired',signedOut);return()=>window.removeEventListener('auth-expired',signedOut);},[]);
+  if(account===undefined)return <div className="loading"><LoaderCircle className="spin"/></div>;
+  if(!account)return <Login onLogin={signedIn}/>;
+  return <MainApp key={account.id} account={account} onLogout={signedOut}/>;
+}
+
+function MainApp({account,onLogout}) {
   const [proposal,setProposal]=useState(null);
   const [calendarProposal,setCalendarProposal]=useState(null);
   const [inbox,setInbox]=useState(false);
-  const [authed, setAuthed] = useState(null); const [tab, setTab] = useState('Dashboard'); const [voiceOpen, setVoiceOpen] = useState(false); const [commitments, setCommitments] = useState([]); const [people, setPeople] = useState([]); const [projects, setProjects] = useState([]); const [notifications, setNotifications] = useState([]); const [health, setHealth] = useState({}); const [query, setQuery] = useState(''); const [commitmentView,setCommitmentView]=useState('open'); const [toast, setToast] = useState(''); const [draft, setDraft] = useState(''); const [selectedPerson, setSelectedPerson] = useState(''); const [selectedProject, setSelectedProject] = useState(''); const [dueAt, setDueAt] = useState(''); const [pending, setPending] = useState(null); const [busy, setBusy] = useState(false);
+  const authed=true; const [tab, setTab] = useState('Dashboard'); const [voiceOpen, setVoiceOpen] = useState(false); const [commitments, setCommitments] = useState([]); const [people, setPeople] = useState([]); const [projects, setProjects] = useState([]); const [notifications, setNotifications] = useState([]); const [health, setHealth] = useState({}); const [query, setQuery] = useState(''); const [commitmentView,setCommitmentView]=useState('open'); const [toast, setToast] = useState(''); const [draft, setDraft] = useState(''); const [selectedPerson, setSelectedPerson] = useState(''); const [selectedProject, setSelectedProject] = useState(''); const [dueAt, setDueAt] = useState(''); const [pending, setPending] = useState(null); const [busy, setBusy] = useState(false);
 
   const reload = useCallback(async () => { const data = await Promise.all([request('/api/v1/commitments'), request('/api/v1/people'), request('/api/v1/projects'), request('/api/v1/notifications')]); setCommitments(data[0]); setPeople(data[1]); setProjects(data[2]); setNotifications(data[3]); }, []);
-  useEffect(() => { request('/api/v1/auth/me').then(() => setAuthed(true)).catch(() => setAuthed(false)); request('/api/v1/health').then(setHealth).catch(() => {}); }, []);
+  useEffect(() => { request('/api/v1/health').then(setHealth).catch(() => {}); }, []);
   useEffect(() => { if (authed) reload().catch(e => setToast(e.message)); }, [authed, reload]);
   useEffect(() => { const onKeyDown = e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setVoiceOpen(true); } }; window.addEventListener('keydown', onKeyDown); return () => window.removeEventListener('keydown', onKeyDown); }, []);
   useEffect(()=>{if(!authed)return;const timer=setInterval(()=>{if(!document.hidden)reload().catch(()=>{});},5000);return()=>clearInterval(timer);},[authed,reload]);
@@ -68,13 +87,11 @@ export default function App() {
 
 
 
-  const logout = async () => { setVoiceOpen(false); await request('/api/v1/auth/logout', { method: 'POST' }).catch(() => {}); setAuthed(false); };
-  if (authed === null) return <div className="loading"><LoaderCircle className="spin"/></div>;
-  if (!authed) return <Login onLogin={() => setAuthed(true)}/>;
+  const logout = async () => { setVoiceOpen(false); await request('/api/v1/auth/logout', { method: 'POST' }).catch(() => {}); onLogout(); };
   const nav = [{name:'Dashboard',icon:LayoutGrid},{name:'Communication',icon:Activity},{name:'Calendar',icon:CalendarDays},...Object.keys(modules).map(name=>({name,icon:Sparkles})),{name:'Promise preflight',icon:Clock3},{ name: 'Commitments', icon: Check, count: open.length }, { name: 'People & projects', icon: Users }];
   return <div className="app-shell">
-    <aside className="sidebar"><div className="brand"><span className="brand-mark"><Heart size={15}/></span><span>vowtrail<small>YOUR LIFE, CONNECTED</small></span></div><div className="side-caption">YOUR SPACE</div><nav>{nav.map(({name, icon:Icon, count})=><button key={name} aria-label={name} title={name} className={`nav-item ${tab===name?'active':''}`} onClick={()=>setTab(name)}><Icon size={17}/><span>{name}</span>{count>0&&<b>{count}</b>}</button>)}</nav><div className="sidebar-bottom"><div className="privacy-card"><span className="privacy-icon"><ShieldCheck size={15}/></span><span><strong>Your space is private</strong><small>Only you can see what’s here.</small></span></div><button className="profile-button"><span className="avatar">Y</span><span><strong>Your space</strong><small>Personal account</small></span><ChevronDown size={15}/></button><button className="quiet-link" onClick={logout}><LogOut size={13}/> Sign out</button></div></aside>
-    <main className="main-panel"><header className="topbar"><div className="crumb">Your space <span>/</span> <strong>{tab}</strong></div><div className="top-actions"><button className="primary-button" onClick={()=>setVoiceOpen(true)}><Mic size={16}/> Talk</button><span className="today-label">{new Intl.DateTimeFormat('en', {weekday:'short',month:'short',day:'numeric'}).format(new Date())}</span><button className="icon-button bell" aria-label="Notifications" onClick={()=>setInbox(true)}><Bell size={17}/>{notifications.some(n=>!n.read_at)&&<i/>}</button><button className="avatar small-avatar" aria-label="Your profile">Y</button></div></header>
+    <aside className="sidebar"><div className="brand"><span className="brand-mark"><Heart size={15}/></span><span>vowtrail<small>YOUR LIFE, CONNECTED</small></span></div><div className="side-caption">YOUR SPACE</div><nav>{nav.map(({name, icon:Icon, count})=><button key={name} aria-label={name} title={name} className={`nav-item ${tab===name?'active':''}`} onClick={()=>setTab(name)}><Icon size={17}/><span>{name}</span>{count>0&&<b>{count}</b>}</button>)}</nav><div className="sidebar-bottom"><div className="privacy-card"><span className="privacy-icon"><ShieldCheck size={15}/></span><span><strong>Your space is private</strong><small>Only you can see what’s here.</small></span></div><button className="profile-button"><span className="avatar">Y</span><span><strong>{account.name}</strong><small>{account.email}</small></span><ChevronDown size={15}/></button><button className="quiet-link" onClick={logout}><LogOut size={13}/> Sign out</button></div></aside>
+    <main className="main-panel"><header className="topbar"><div className="crumb">Your space <span>/</span> <strong>{tab}</strong></div><div className="top-actions"><button className="primary-button" onClick={()=>setVoiceOpen(true)}><Mic size={16}/> Talk</button><span className="today-label">{new Intl.DateTimeFormat('en', {weekday:'short',month:'short',day:'numeric'}).format(new Date())}</span><button className="icon-button bell" aria-label="Notifications" onClick={()=>setInbox(true)}><Bell size={17}/>{notifications.some(n=>!n.read_at)&&<i/>}</button><button className="avatar small-avatar" aria-label="Your profile" title={account.email}>{account.name.slice(0,1).toUpperCase()}</button></div></header>
       <section className="page-content">{inbox&&<div className="modal-scrim"><section className="record-editor" role="dialog" aria-label="Notifications"><button onClick={()=>setInbox(false)}>Close</button><h2>Notifications</h2><p>Deadlines and saved-record changes. Checked every minute while the reminder service runs.</p>{notifications.map(n=><article className="work-card" key={n.id}><p>{n.body}</p><small>{new Date(n.created_at).toLocaleString()}</small>{!n.read_at&&<button onClick={async()=>{try{await request('/api/v1/notifications/'+n.id+'/read',{method:'POST'});await reload();}catch(e){flash(e.message);}}}>Mark read</button>}</article>)}{!notifications.length&&<p>Nothing needs attention right now.</p>}</section></div>}
         {(modules[tab] || ['Dashboard','Promise preflight','Communication'].includes(tab))&&<Workspace tab={tab} request={request} proposal={voiceOpen?null:proposal} onProposalDone={()=>setProposal(null)} onChanged={reload}/> }
         {tab==='Dashboard'&&<><button className="voice-banner" onClick={()=>setVoiceOpen(true)}><span className="banner-icon"><WandSparkles size={19}/></span><span className="banner-copy"><strong>Something on your mind?</strong><small>Say it naturally. We’ll find the next step together.</small></span><span className="banner-cta">Start a conversation <ArrowUpRight size={15}/></span><div className="banner-deco">✳</div></button>

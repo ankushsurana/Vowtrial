@@ -6,18 +6,17 @@ import os
 import re
 import secrets
 import sqlite3
-import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from itsdangerous import BadSignature, URLSafeTimedSerializer
+from itsdangerous import URLSafeTimedSerializer
 from livekit import api
 from pydantic import BaseModel, Field
 
@@ -26,7 +25,6 @@ APP_DIR = Path(__file__).resolve().parents[1]
 DB_PATH = Path(os.getenv("VOWTRAIL_DB_PATH", str(APP_DIR / "vowtrail.db")))
 if not DB_PATH.is_absolute():
     DB_PATH = APP_DIR / DB_PATH
-USER_ID = "local-demo-user"
 COOKIE = "vowtrail_session"
 # A random per-process fallback keeps an unset local secret from making cookies forgeable.
 serializer = URLSafeTimedSerializer(os.getenv("VOWTRAIL_SESSION_SECRET") or secrets.token_urlsafe(48), salt="vowtrail-session")
@@ -37,11 +35,11 @@ ALLOWED_ORIGINS = [FRONTEND_ORIGIN] if PRODUCTION else [f"http://{host}:{port}" 
 if PRODUCTION:
     if not FRONTEND_ORIGIN.startswith("https://"):
         raise RuntimeError("Production requires an HTTPS FRONTEND_URL")
-    if len(os.getenv("VOWTRAIL_SESSION_SECRET", "")) < 32 or len(os.getenv("VOWTRAIL_DEMO_PASSCODE", "")) < 16:
-        raise RuntimeError("Production requires a private passcode (16+ characters) and session secret (32+ characters)")
+    if len(os.getenv("VOWTRAIL_SESSION_SECRET", "")) < 32:
+        raise RuntimeError("Production requires a session secret with at least 32 characters")
     if not os.getenv("VOWTRAIL_DB_PATH", "").startswith("/"):
         raise RuntimeError("Production requires an absolute persistent database path")
-app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_credentials=True, allow_methods=["GET", "POST", "PATCH", "DELETE"], allow_headers=["Content-Type"])
+app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_credentials=True, allow_methods=["GET", "POST", "PATCH", "DELETE"], allow_headers=["Content-Type", "X-Vowtrail-Account"])
 
 
 @app.middleware("http")
@@ -99,21 +97,18 @@ def initialize() -> None:
 initialize()
 
 
+from app.auth import initialize as initialize_auth, authenticated_uid, install_auth, session_hash
+initialize_auth(db)
+with db() as c:
+    if 'auth_session_hash' not in {r['name'] for r in c.execute('PRAGMA table_info(conversation_sessions)')}:
+        c.execute('ALTER TABLE conversation_sessions ADD COLUMN auth_session_hash TEXT')
+
+
 def user(request: Request) -> str:
-    token = request.cookies.get(COOKIE)
-    if not token:
-        raise HTTPException(401, "Sign in to Vowtrail.")
-    try:
-        data = serializer.loads(token, max_age=60 * 60 * 12)
-    except BadSignature:
-        raise HTTPException(401, "Your session expired. Sign in again.")
-    if data.get("uid") != USER_ID:
-        raise HTTPException(401, "Invalid session.")
-    return USER_ID
-
-
-class Login(BaseModel):
-    passcode: str = Field(min_length=1, max_length=256)
+    uid = authenticated_uid(request)
+    if request.headers.get("X-Vowtrail-Account") not in (None, uid):
+        raise HTTPException(401, "Account changed. Sign in again.")
+    return uid
 
 
 class CommitmentInput(BaseModel):
@@ -161,45 +156,26 @@ def health():
     return {"status": "ok", "voice_configured": configured, "timezone": os.getenv("VOWTRAIL_TIMEZONE", "Asia/Kolkata")}
 
 
-@app.post("/api/v1/auth/login")
-def login(body: Login, response: Response, request: Request):
-    client = hashlib.sha256((request.client.host if request.client else "unknown").encode()).hexdigest()
-    instant = time.time()
-    with db() as c:
-        c.execute("BEGIN IMMEDIATE")
-        c.execute("DELETE FROM login_attempts WHERE reset_at<?", (instant,))
-        previous = c.execute("SELECT attempts FROM login_attempts WHERE client=?", (client,)).fetchone()
-        if previous and previous["attempts"] >= 10:
-            raise HTTPException(429, "Too many sign-in attempts. Try again in 15 minutes.")
-        c.execute("INSERT INTO login_attempts VALUES(?,1,?) ON CONFLICT(client) DO UPDATE SET attempts=attempts+1", (client, instant+900))
-    expected = os.getenv("VOWTRAIL_DEMO_PASSCODE", "")
-    if not expected or not secrets.compare_digest(body.passcode, expected):
-        raise HTTPException(401, "That passcode was not accepted.")
-    with db() as c:
-        c.execute("DELETE FROM login_attempts WHERE client=?", (client,))
-    secure = PRODUCTION or os.getenv("VOWTRAIL_COOKIE_SECURE", "false").lower() == "true"
-    response.set_cookie(COOKIE, serializer.dumps({"uid": USER_ID}), httponly=True, secure=secure, samesite="lax", max_age=43200, path="/")
-    return {"authenticated": True}
+async def close_rooms(rooms):
+    if not rooms: return
+    try:
+        async with api.LiveKitAPI() as lk:
+            for sid in rooms:
+                try: await lk.room.delete_room(api.DeleteRoomRequest(room=sid))
+                except Exception: pass
+    except Exception: pass
 
 
-@app.post("/api/v1/auth/logout")
-def logout(response: Response):
-    response.delete_cookie(COOKIE, httponly=True, samesite="lax", path="/")
-    return {"authenticated": False}
-
-
-@app.get("/api/v1/auth/me")
-def me(uid: str = Depends(user)):
-    return {"authenticated": True, "display_name": "You", "timezone": os.getenv("VOWTRAIL_TIMEZONE", "Asia/Kolkata")}
+install_auth(app, db, user, serializer, COOKIE, PRODUCTION or os.getenv("VOWTRAIL_COOKIE_SECURE", "false").lower() == "true", close_rooms)
 
 
 @app.post("/api/v1/voice/sessions")
-async def voice_session(uid: str = Depends(user)):
+async def voice_session(request: Request, uid: str = Depends(user)):
     if not all(os.getenv(k) for k in ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET")):
         raise HTTPException(503, "Voice service is not configured yet. Text mode is available.")
     sid = secrets.token_urlsafe(18)
     with db() as c:
-        c.execute("INSERT INTO conversation_sessions VALUES(?,?,?,?)", (sid, uid, now(), (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()))
+        c.execute("INSERT INTO conversation_sessions(id,user_id,created_at,expires_at,auth_session_hash) VALUES(?,?,?,?,?)", (sid, uid, now(), (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(), session_hash(request)))
     token = api.AccessToken(os.environ["LIVEKIT_API_KEY"], os.environ["LIVEKIT_API_SECRET"]).with_identity(uid).with_name("You").with_ttl(timedelta(hours=1)).with_grants(api.VideoGrants(room_join=True, room=sid, can_publish=True, can_subscribe=True))
     # Named agents require explicit dispatch. Dispatch before returning so the UI joins an assigned room.
     try:
