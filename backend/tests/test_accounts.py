@@ -70,6 +70,7 @@ class AccountTests(unittest.TestCase):
    self.assertEqual(replay.get('/api/v1/workspace').status_code,401)
    replay.cookies.set(COOKIE,serializer.dumps({'uid':'local-demo-user'}))
    self.assertEqual(replay.get('/api/v1/workspace').status_code,401)
+ @patch.dict(os.environ, {'LIVEKIT_URL':'wss://voice.example.invalid','LIVEKIT_API_KEY':'synthetic-test-key','LIVEKIT_API_SECRET':'synthetic-test-secret-at-least-32-characters'})
  def test_voice_bound_to_owner_and_session(self):
   with patch('app.main.api.LiveKitAPI') as provider:
    lk=provider.return_value.__aenter__.return_value
