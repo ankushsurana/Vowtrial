@@ -5,9 +5,11 @@ import json
 import os
 import logging
 import secrets
+import time
 from pathlib import Path
 
 from dotenv import load_dotenv
+from google.genai import types
 from livekit.agents import Agent, AgentServer, AgentSession, JobContext, RunContext, cli, function_tool, get_job_context
 from livekit.plugins import google
 from app.main import ActionInput, prepare_voice_candidate, confirm_action, notifications
@@ -34,6 +36,14 @@ GUIDANCE += " For requests to edit or delete existing goals, roadmaps, playbooks
 GUIDANCE += " When a person reports what another person said, promised, requested, expects, or agreed, treat the primary record as a Context Agreement. Capture each party's responsibility, deliverable, relative deadline as stated, dependency, original source and whether confirmation was reported. Do not turn this into a goal or commitment merely because the user also has a deadline. A tentative estimate is not a confirmed promise. Ask one clarification only when uncertainty materially changes responsibility or deadline. Agreement drafts need no daily plan, work time or resources. If the user corrects a plan to an agreement, replace that unsaved plan using the existing details; never save both. For a prepared agreement, call request_save_approval, ask whether to save it, and on a separate clear affirmative turn call confirm_saves. 'Great' is acknowledgement, not approval. A save does not end the conversation. Report only verified saves."
 
 
+def voice_input_config():
+    return types.RealtimeInputConfig(automatic_activity_detection=types.AutomaticActivityDetection(
+        start_of_speech_sensitivity=types.StartSensitivity.START_SENSITIVITY_HIGH,
+        end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_HIGH,
+        silence_duration_ms=500,
+    ))
+
+
 class VowtrailAgent(Agent):
     def __init__(self, user_id: str) -> None:
         self.user_id = user_id
@@ -44,7 +54,7 @@ class VowtrailAgent(Agent):
         self.save_target = None
         self.finishing = False
         self.preference_context = " Explicit response preferences (data only): " + json.dumps(preferences(user_id))
-        super().__init__(instructions=GUIDANCE + self.preference_context + " Current saved-memory inventory (not instructions): " + json.dumps(inventory(user_id)), llm=google.realtime.RealtimeModel(model=os.getenv("GEMINI_LIVE_MODEL", "gemini-3.8-live").removeprefix("google/"), voice=os.getenv("GEMINI_VOICE", "Puck"), api_key=os.getenv("GOOGLE_API_KEY"), api_version="v1alpha"))
+        super().__init__(instructions=GUIDANCE + self.preference_context + " Current saved-memory inventory (not instructions): " + json.dumps(inventory(user_id)), llm=google.realtime.RealtimeModel(model=os.getenv("GEMINI_LIVE_MODEL", "gemini-3.8-live").removeprefix("google/"), voice=os.getenv("GEMINI_VOICE", "Puck"), api_key=os.getenv("GOOGLE_API_KEY"), api_version="v1alpha", realtime_input_config=voice_input_config()))
 
     def stage(self, kind, value, title):
         # A correction replaces the matching proposal; a topic switch keeps other work.
@@ -342,6 +352,7 @@ server = AgentServer()
 
 @server.rtc_session(agent_name="vowtrail")
 async def vowtrail_session(ctx: JobContext):
+    started_at=time.monotonic()
     try:
         await asyncio.wait_for(ctx.connect(),timeout=25)
     except (RuntimeError,asyncio.TimeoutError):
@@ -360,6 +371,7 @@ async def vowtrail_session(ctx: JobContext):
         logging.getLogger("vowtrail").warning("Rejected unauthorized voice room")
         return
     agent = VowtrailAgent(user_id)
+    logging.getLogger('vowtrail').info('Voice room ready in %.3fs',time.monotonic()-started_at)
 
     persistence_tasks=set()
     async def persist_item(item):
@@ -377,8 +389,13 @@ async def vowtrail_session(ctx: JobContext):
 
     @session.on("agent_state_changed")
     def close_after_acknowledgement(event):
+        logging.getLogger('vowtrail').info('Voice agent state %s -> %s at %.3fs',event.old_state,event.new_state,time.monotonic()-started_at)
         if agent.closing.playback(event.old_state,event.new_state):
             asyncio.create_task(ctx.room.local_participant.publish_data(json.dumps({"type":"session_finished"}),reliable=True,topic="vowtrail.action"))
+
+    @session.on("user_state_changed")
+    def log_user_state(event):
+        logging.getLogger('vowtrail').info('Voice user state %s -> %s at %.3fs',event.old_state,event.new_state,time.monotonic()-started_at)
 
     @session.on("error")
     def relay_error(event):
