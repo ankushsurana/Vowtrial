@@ -171,8 +171,10 @@ install_auth(app, db, user, serializer, COOKIE, PRODUCTION or os.getenv("VOWTRAI
 
 @app.post("/api/v1/voice/sessions")
 async def voice_session(request: Request, uid: str = Depends(user)):
-    if not all(os.getenv(k) for k in ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "GOOGLE_API_KEY")):
-        raise HTTPException(503, "Voice needs LiveKit room credentials and a Google Gemini API key.")
+    if not all(os.getenv(k) for k in ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET")):
+        raise HTTPException(503, "Voice needs LiveKit credentials.")
+    if os.getenv("VOWTRAIL_VOICE_PROVIDER", "google").casefold() == "google" and not os.getenv("GOOGLE_API_KEY"):
+        raise HTTPException(503, "Direct Google voice needs GOOGLE_API_KEY.")
     sid = secrets.token_urlsafe(18)
     with db() as c:
         c.execute("INSERT INTO conversation_sessions(id,user_id,created_at,expires_at,auth_session_hash) VALUES(?,?,?,?,?)", (sid, uid, now(), (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(), session_hash(request)))

@@ -2,6 +2,8 @@
 import asyncio
 import os
 import secrets
+import time
+import wave
 import sys
 from pathlib import Path
 
@@ -18,6 +20,7 @@ async def main():
     password=secrets.token_urlsafe(25)
     room=rtc.Room()
     greeting=asyncio.Event()
+    reply=asyncio.Event()
     uid=None
     async with httpx.AsyncClient(base_url='http://127.0.0.1:8000',timeout=30) as client:
         try:
@@ -32,9 +35,28 @@ async def main():
                     for segment in segments:
                         if segment.final and 'welcome to vowtrail' in segment.text.casefold():
                             greeting.set()
+                        elif segment.final:
+                            reply.set()
             await room.connect(response.json()['server_url'],response.json()['token'])
             await asyncio.wait_for(greeting.wait(),40)
             print('Gemini Live connected and the agent greeted the test user.',flush=True)
+            started=time.perf_counter()
+            if os.getenv('VOWTRAIL_SMOKE_WAV'):
+                with wave.open(os.environ['VOWTRAIL_SMOKE_WAV'],'rb') as wav:
+                    assert wav.getnchannels()==1 and wav.getsampwidth()==2
+                    source=rtc.AudioSource(wav.getframerate(),1)
+                    track=rtc.LocalAudioTrack.create_audio_track('test-microphone',source)
+                    await room.local_participant.publish_track(track,rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE))
+                    samples=wav.getframerate()//50
+                    while chunk:=wav.readframes(samples):
+                        if len(chunk)<samples*2: chunk+=bytes(samples*2-len(chunk))
+                        await source.capture_frame(rtc.AudioFrame(data=chunk,sample_rate=wav.getframerate(),num_channels=1,samples_per_channel=samples))
+                        await asyncio.sleep(0.02)
+                    await asyncio.sleep(0.8)
+            else:
+                await room.local_participant.send_text('What is two plus two?',topic='lk.chat')
+            await asyncio.wait_for(reply.wait(),20)
+            print(f'First reply latency after input: {time.perf_counter()-started:.2f}s',flush=True)
         finally:
             await room.disconnect()
             if uid:
