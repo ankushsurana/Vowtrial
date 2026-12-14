@@ -13,3 +13,5 @@
 **/*.key
 **/*credentials*.json
 **/*client_secret*.json
+backend/tests
+backend/backups

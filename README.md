@@ -15,7 +15,7 @@ Wake-word activation is removed. Gmail sends, Calendar invitations, recurring-ev
 
 ## Local setup
 
-Use Python 3.12 and Node 22. Copy `.env.example` to `.env`, choose a private bootstrap password and random session secret, and configure your own LiveKit credentials. Never commit `.env` or your database.
+Use Python 3.12 and Node 22. Copy `.env.example` to `.env`, choose a private bootstrap password and random session secret, and configure LiveKit room credentials plus a Google AI Studio `GOOGLE_API_KEY` for direct Gemini Live voice. The Calendar OAuth client ID and secret do not replace this key. Never commit `.env` or your database.
 
 ```powershell
 python -m venv backend/.venv
@@ -33,7 +33,7 @@ In three separate terminals, from `backend`:
 .venv/Scripts/python.exe worker.py
 ```
 
-Open http://localhost:5175. [Google Calendar setup](GOOGLE_CALENDAR_SETUP.md) explains OAuth configuration and consent. Audio and selected context are sent to your configured LiveKit/Gemini service during voice use. Provider usage may incur charges.
+Open http://localhost:5175. [Google Calendar setup](GOOGLE_CALENDAR_SETUP.md) explains OAuth configuration and consent. LiveKit transports the audio room; the voice model connects directly to Google's Gemini Live API. Confirm that your Google AI Studio project allows your selected Live model before starting a voice session. Audio and relevant context are sent to those services during voice use. Provider usage may incur charges.
 
 ## Start everything on Windows
 

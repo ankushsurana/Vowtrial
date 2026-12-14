@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, model_validator
 
 SCOPES = ['https://www.googleapis.com/auth/calendar.events', 'https://www.googleapis.com/auth/calendar.freebusy']
 BASE = 'https://www.googleapis.com/calendar/v3/'
+HTTP = httpx.Client(transport=httpx.HTTPTransport(local_address='0.0.0.0') if os.name == 'nt' else None, timeout=10)
 
 class EventDraft(BaseModel):
     title: str = Field(min_length=1, max_length=200)
@@ -51,7 +52,7 @@ def redirect_uri():
 
 
 def oauth_post(path, data):
-    try: r = httpx.post('https://oauth2.googleapis.com/'+path, data=data, timeout=10)
+    try: r = HTTP.post('https://oauth2.googleapis.com/'+path, data=data)
     except httpx.HTTPError: raise HTTPException(503, 'Google is unavailable. Please retry.')
     if not r.is_success: raise HTTPException(409, 'Google authorization failed. Reconnect Calendar.')
     return r.json() if r.content else {}
@@ -80,7 +81,7 @@ def tokens(uid):
 
 def google(uid, method, path, **kwargs):
     token = tokens(uid)['access_token']
-    try: r = httpx.request(method, BASE+path, headers={'Authorization':'Bearer '+token}, timeout=10, **kwargs)
+    try: r = HTTP.request(method, BASE+path, headers={'Authorization':'Bearer '+token}, **kwargs)
     except httpx.HTTPError: raise HTTPException(503, 'Calendar request timed out. Retry to verify the result.')
     if not r.is_success:
         raise HTTPException(409 if r.status_code in (401,403,409) else 503, 'Google Calendar could not complete the request. Check connection and permissions, then retry.')
@@ -132,7 +133,8 @@ def confirm(uid,aid):
     try:
         # Check for a successful earlier attempt before retrying an uncertain network result.
         token=tokens(uid)['access_token']
-        existing=httpx.get(BASE+'calendars/primary/events/'+event_id,headers={'Authorization':'Bearer '+token},timeout=10)
+        try: existing=HTTP.get(BASE+'calendars/primary/events/'+event_id,headers={'Authorization':'Bearer '+token})
+        except httpx.HTTPError: raise HTTPException(503,'Could not verify the event. Retry shortly.')
         if existing.status_code==200:result=existing.json()
         elif existing.status_code==404:
             latest_busy=availability(uid,body.start,body.end)['busy']

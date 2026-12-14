@@ -32,11 +32,12 @@ function VoiceCard({ onClose, onDraft, onPending, onFinished }) {
   const mounted=useRef(true);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
   const connect = async () => { setBusy(true); setError(''); try { const next=await request('/api/v1/voice/sessions', { method: 'POST' }); if(!mounted.current){await request(`/api/v1/voice/sessions/${next.session_id}`,{method:'DELETE'});return;} setCredentials(next); } catch (e) { setError(e.message); } finally { setBusy(false); } };
-  const stop = () => { const sessionId = credentials?.session_id; setCredentials(null); if (sessionId) request(`/api/v1/voice/sessions/${sessionId}`, { method: 'DELETE' }).catch(() => {}); };
+  const stop = (sessionId = credentials?.session_id) => { setCredentials(current => current?.session_id === sessionId ? null : current); if (sessionId) request(`/api/v1/voice/sessions/${sessionId}`, { method: 'DELETE' }).catch(() => {}); };
+  const retry = () => { stop(credentials?.session_id); connect(); };
   return <div className="modal-scrim" onMouseDown={e => {if(e.target === e.currentTarget){stop();onClose();}}}><section className="voice-modal">
     <button className="icon-button close" onClick={()=>{stop();onClose();}} aria-label="Close"><X size={18}/></button>
     <div className="mic-orb"><div><Mic size={23}/></div></div><p className="eyebrow center">VOICE SESSION</p><h2>Let’s get it out<br/>of your head.</h2>
-    {credentials ? <Suspense fallback={<p className="muted">Connecting to your voice session…</p>}><VoiceSession credentials={credentials} onText={setCaptured} onPending={onPending} onStop={stop} onFinished={()=>{stop();onFinished();onClose();}}/></Suspense> : <><p className="muted center">Talk it through. I’ll help you find the next step.</p><button className="primary-button wide" disabled={busy} onClick={connect}>{busy ? <LoaderCircle className="spin" size={17}/> : <Mic size={17}/>} Start listening</button></>}
+    {credentials ? <Suspense fallback={<p className="muted">Connecting to your voice session…</p>}><VoiceSession key={credentials.session_id} credentials={credentials} onText={setCaptured} onPending={onPending} onStop={()=>stop(credentials.session_id)} onRetry={retry} onFinished={()=>{stop(credentials.session_id);onFinished();onClose();}}/></Suspense> : <><p className="muted center">Talk it through. I’ll help you find the next step.</p><button className="primary-button wide" disabled={busy} onClick={connect}>{busy ? <LoaderCircle className="spin" size={17}/> : <Mic size={17}/>} Start listening</button></>}
     {error && <p className="error-text">{error}</p>}{captured && <button className="text-button" onClick={() => { onDraft(captured); stop(); onClose(); }}>Review this as a commitment <ArrowUpRight size={14}/></button>}
   </section></div>;
 }

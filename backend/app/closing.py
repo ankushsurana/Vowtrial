@@ -3,7 +3,7 @@ import re
 def affirmative(text):
     """Fail closed on ambiguous confirmations, corrections and new instructions."""
     text=re.sub(r"[^a-z\s]",'',text.lower()).strip()
-    return text in {'yes','yes please','yes save and close','save and close','yes finish','yes end the conversation','confirm','confirmed','go ahead','yes go ahead','okay','ok'}
+    return text in {'yes','yes please','yes save it','save it','yes save this','save this','yes save and close','save and close','yes finish','yes end the conversation','confirm','confirmed','go ahead','yes go ahead','okay','ok'}
 
 class ClosingState:
     def __init__(self):

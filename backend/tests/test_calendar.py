@@ -34,7 +34,7 @@ class CalendarTests(unittest.TestCase):
   with patch('app.calendar.availability',return_value={'busy':[]}):p=prepare('test-user',self.draft())
   self.assertEqual(self.client.post('/api/v1/calendar/proposals/missing/confirm').status_code,404)
   class Missing:status_code=404
-  with patch('app.calendar.availability',return_value={'busy':[]}),patch('app.calendar.tokens',return_value={'access_token':'synthetic'}),patch('app.calendar.httpx.get',return_value=Missing()),patch('app.calendar.google',return_value={'id':'a'+p['id'],'summary':'Study'}) as write:
+  with patch('app.calendar.availability',return_value={'busy':[]}),patch('app.calendar.tokens',return_value={'access_token':'synthetic'}),patch('app.calendar.HTTP.get',return_value=Missing()),patch('app.calendar.google',return_value={'id':'a'+p['id'],'summary':'Study'}) as write:
    self.assertEqual(confirm('test-user',p['id'])['summary'],'Study')
    self.assertEqual(confirm('test-user',p['id'])['summary'],'Study')
    self.assertEqual(write.call_count,1)

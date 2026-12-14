@@ -28,6 +28,23 @@ class Resource(BaseModel):
             raise ValueError('Use a public HTTPS resource URL without credentials.')
         return value
 
+class Responsibility(BaseModel):
+    party: str = Field(min_length=1, max_length=200)
+    action: str = Field(min_length=1, max_length=1000)
+    deadline: str = Field(default='', max_length=200)
+    confirmed: bool | None = None
+
+class AgreementDetails(BaseModel):
+    parties: list[str] = Field(default_factory=list, max_length=20)
+    responsibilities: list[Responsibility] = Field(default_factory=list, max_length=30)
+    deliverables: list[str] = Field(default_factory=list, max_length=30)
+    deadlines: list[str] = Field(default_factory=list, max_length=30)
+    dependencies: list[str] = Field(default_factory=list, max_length=30)
+    conditions: list[str] = Field(default_factory=list, max_length=30)
+    evidence: str = Field(default='', max_length=2000)
+    confirmation: Literal['unconfirmed','reported_confirmed','tentative','disputed'] = 'unconfirmed'
+    statement_type: Literal['agreement','promise','request','expectation','proposal','conditional','understanding','disputed'] = 'understanding'
+
 class Record(BaseModel):
     model_config = ConfigDict(extra='forbid')
     start_date: date | None = None
@@ -36,6 +53,7 @@ class Record(BaseModel):
     resources: list[Resource] = Field(default_factory=list,max_length=20)
     person_ids: list[str] = Field(default_factory=list,max_length=30)
     conversation_id: str | None = None
+    draft_id: str | None = Field(default=None, max_length=100)
     kind: Kind
     title: str = Field(min_length=2, max_length=300)
     body: str = Field(default='', max_length=12000)
@@ -47,6 +65,7 @@ class Record(BaseModel):
     waiting_on: str = Field(default='', max_length=300)
     review_date: date | None = None
     classification: Literal['request','promise','offer','expectation','assumption','delegation','tentative','dependency'] = 'tentative'
+    agreement_details: AgreementDetails | None = None
     recipient: str = Field(default='', max_length=320)
     related_id: str | None = None
     daily_minutes: int = Field(default=30, ge=1, le=1440)
@@ -82,6 +101,7 @@ def install_workspace(app, db, user, now, audit):
         c.executescript('''CREATE TABLE IF NOT EXISTS workspace_records(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,payload TEXT NOT NULL,revision INTEGER NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS workspace_owner_kind ON workspace_records(user_id,kind,updated_at);
         CREATE TABLE IF NOT EXISTS workspace_versions(record_id TEXT NOT NULL,user_id TEXT NOT NULL,revision INTEGER NOT NULL,payload TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(record_id,revision));''')
+        c.execute('CREATE TABLE IF NOT EXISTS workspace_draft_saves(user_id TEXT NOT NULL,draft_id TEXT NOT NULL,record_id TEXT NOT NULL,PRIMARY KEY(user_id,draft_id))')
     with db() as c:
         c.execute("CREATE TABLE IF NOT EXISTS conversation_messages(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,session_id TEXT NOT NULL,role TEXT NOT NULL,body TEXT NOT NULL,created_at TEXT NOT NULL)")
         c.execute("CREATE INDEX IF NOT EXISTS messages_owner ON conversation_messages(user_id,created_at)")
@@ -100,12 +120,7 @@ def install_workspace(app, db, user, now, audit):
         return save(uid, Record(**body.model_dump(exclude={'revision'})), rid, body.revision)
     @app.delete('/api/v1/workspace/{rid}')
     def delete(rid: str, uid: str = Depends(user)):
-        with db() as c:
-            if not c.execute('DELETE FROM workspace_records WHERE id=? AND user_id=?',(rid,uid)).rowcount: raise HTTPException(404,'Record not found')
-            c.execute('DELETE FROM workspace_versions WHERE record_id=? AND user_id=?',(rid,uid))
-            c.execute("DELETE FROM graph_edges WHERE user_id=? AND ((source_type='workspace' AND source_id=?) OR (target_type='workspace' AND target_id=?))",(uid,rid,rid))
-            audit(c,uid,'workspace',rid,'deleted',{})
-        return {'deleted':True}
+        return remove(uid,rid)
     @app.get('/api/v1/workspace/{rid}/history')
     def history(rid: str, uid: str = Depends(user)):
         with db() as c:
@@ -132,10 +147,23 @@ def search(uid, q=''):
     result=[Record(**json.loads(r['payload'])).model_dump(mode='json') | {k:r[k] for k in ('id','revision','created_at','updated_at')} for r in rows]
     return [r for r in result if q.casefold() in json.dumps(r,ensure_ascii=False).casefold()]
 
+def get(uid, rid):
+    with _db() as c:
+        row=c.execute('SELECT * FROM workspace_records WHERE id=? AND user_id=?',(rid,uid)).fetchone()
+    if not row: return None
+    return Record(**json.loads(row['payload'])).model_dump(mode='json') | {k:row[k] for k in ('id','revision','created_at','updated_at')}
+
 def save(uid, body, rid=None, revision=None):
     payload=body.model_dump(mode='json'); stamp=_now(); fresh=rid is None; rid=rid or secrets.token_urlsafe(16)
     with _db() as c:
         c.execute('BEGIN IMMEDIATE')
+        if fresh and body.draft_id:
+            previous=c.execute('SELECT record_id FROM workspace_draft_saves WHERE user_id=? AND draft_id=?',(uid,body.draft_id)).fetchone()
+            if previous:
+                existing=c.execute('SELECT * FROM workspace_records WHERE id=? AND user_id=?',(previous['record_id'],uid)).fetchone()
+                if existing:
+                    return json.loads(existing['payload']) | {k:existing[k] for k in ('id','revision','updated_at')}
+                raise HTTPException(409,'This draft was already saved and later removed.')
         for pid in body.person_ids:
             if not c.execute('SELECT 1 FROM people WHERE id=? AND user_id=?',(pid,uid)).fetchone():raise HTTPException(422,'Person not found')
         if body.conversation_id and not c.execute('SELECT 1 FROM conversation_messages WHERE session_id=? AND user_id=? UNION SELECT 1 FROM conversation_sessions WHERE id=? AND user_id=?',(body.conversation_id,uid,body.conversation_id,uid)).fetchone():
@@ -151,6 +179,7 @@ def save(uid, body, rid=None, revision=None):
         raw=json.dumps(payload)
         if fresh: c.execute('INSERT INTO workspace_records VALUES(?,?,?,?,?,?,?,?)',(rid,uid,body.kind,body.title,raw,rev,stamp,stamp))
         else: c.execute('UPDATE workspace_records SET title=?,payload=?,revision=?,updated_at=? WHERE id=? AND user_id=?',(body.title,raw,rev,stamp,rid,uid))
+        if fresh and body.draft_id: c.execute('INSERT INTO workspace_draft_saves VALUES(?,?,?)',(uid,body.draft_id,rid))
         c.execute('INSERT INTO workspace_versions VALUES(?,?,?,?,?)',(rid,uid,rev,raw,stamp))
         c.execute("DELETE FROM graph_edges WHERE user_id=? AND source_type='workspace' AND source_id=?",(uid,rid))
         if body.related_id:
@@ -160,6 +189,19 @@ def save(uid, body, rid=None, revision=None):
             c.execute('INSERT OR IGNORE INTO graph_edges VALUES(?,?,?,?,?,?,?,?,?,?)',(secrets.token_urlsafe(14),uid,'person',pid,'RELATED_TO','workspace',rid,body.source[:500],'user_confirmed',stamp))
         _audit(c,uid,'workspace',rid,'created' if fresh else 'updated',{'title':body.title,'kind':body.kind,'revision':rev})
     return payload | {'id':rid,'revision':rev,'updated_at':stamp}
+
+
+def remove(uid, rid, revision=None):
+    with _db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        row=c.execute('SELECT revision FROM workspace_records WHERE id=? AND user_id=?',(rid,uid)).fetchone()
+        if not row: raise HTTPException(404,'Record not found')
+        if revision is not None and row['revision']!=revision: raise HTTPException(409,'This record changed. Review it again before deleting.')
+        c.execute('DELETE FROM workspace_records WHERE id=? AND user_id=?',(rid,uid))
+        c.execute('DELETE FROM workspace_versions WHERE record_id=? AND user_id=?',(rid,uid))
+        c.execute("DELETE FROM graph_edges WHERE user_id=? AND ((source_type='workspace' AND source_id=?) OR (target_type='workspace' AND target_id=?))",(uid,rid,rid))
+        _audit(c,uid,'workspace',rid,'deleted',{})
+    return {'deleted':True}
 
 
 def store_message(uid, sid, item):
