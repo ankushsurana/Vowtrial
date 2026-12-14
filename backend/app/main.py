@@ -176,15 +176,10 @@ async def voice_session(request: Request, uid: str = Depends(user)):
     sid = secrets.token_urlsafe(18)
     with db() as c:
         c.execute("INSERT INTO conversation_sessions(id,user_id,created_at,expires_at,auth_session_hash) VALUES(?,?,?,?,?)", (sid, uid, now(), (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(), session_hash(request)))
-    token = api.AccessToken(os.environ["LIVEKIT_API_KEY"], os.environ["LIVEKIT_API_SECRET"]).with_identity(uid).with_name("You").with_ttl(timedelta(hours=1)).with_grants(api.VideoGrants(room_join=True, room=sid, can_publish=True, can_subscribe=True))
-    # Named agents require explicit dispatch. Dispatch before returning so the UI joins an assigned room.
-    try:
-        async with api.LiveKitAPI() as lk:
-            await lk.agent_dispatch.create_dispatch(api.CreateAgentDispatchRequest(agent_name="vowtrail", room=sid, metadata=json.dumps({"user_id": uid})))
-    except Exception:
-        with db() as c:
-            c.execute("DELETE FROM conversation_sessions WHERE id=? AND user_id=?", (sid, uid))
-        raise HTTPException(503, "The voice agent could not be reached. Please use text mode or try again.")
+    token = (api.AccessToken(os.environ["LIVEKIT_API_KEY"], os.environ["LIVEKIT_API_SECRET"])
+             .with_identity(uid).with_name("You").with_ttl(timedelta(hours=1))
+             .with_grants(api.VideoGrants(room_join=True, room=sid, can_publish=True, can_subscribe=True))
+             .with_room_config(api.RoomConfiguration(agents=[api.RoomAgentDispatch(agent_name="vowtrail", metadata=json.dumps({"user_id": uid}))])))
     return {"session_id": sid, "server_url": os.environ["LIVEKIT_URL"], "token": token.to_jwt(), "expires_in": 3600}
 
 

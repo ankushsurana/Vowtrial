@@ -1,4 +1,5 @@
 import hashlib,json,secrets,time,unittest,os
+import jwt
 from datetime import datetime,timedelta,timezone
 from types import SimpleNamespace
 from unittest.mock import patch,AsyncMock
@@ -61,6 +62,17 @@ class AccountTests(unittest.TestCase):
    self.assertTrue(self.a.get('/api/v1/calendar/status').json()['connected'])
    r=self.b.get('/api/v1/calendar/events',params={'start':'2027-01-01T00:00:00Z','end':'2027-01-02T00:00:00Z'})
    self.assertEqual(r.status_code,409)
+ def test_voice_token_dispatches_agent_without_api_round_trip(self):
+  with patch.dict(os.environ,{'LIVEKIT_URL':'wss://example.livekit.cloud','LIVEKIT_API_KEY':'test-key','LIVEKIT_API_SECRET':'x'*40,'GOOGLE_API_KEY':'test-model-key'}):
+   with patch('app.main.api.LiveKitAPI',side_effect=AssertionError('Session creation must not call LiveKit API')):
+    response=self.a.post('/api/v1/voice/sessions')
+  self.assertEqual(response.status_code,200,response.text)
+  data=response.json()
+  claims=jwt.decode(data['token'],options={'verify_signature':False})
+  self.assertEqual(claims['sub'],self.pa['id'])
+  self.assertEqual(claims['video']['room'],data['session_id'])
+  self.assertEqual(claims['roomConfig']['agents'][0]['agentName'],'vowtrail')
+  with db() as c:c.execute('DELETE FROM conversation_sessions WHERE id=?',(data['session_id'],))
  def test_revocation_and_account_switch(self):
   old=self.a.cookies.get(COOKIE)
   self.assertEqual(self.a.get('/api/v1/workspace',headers={'X-Vowtrail-Account':self.pb['id']}).status_code,401)
